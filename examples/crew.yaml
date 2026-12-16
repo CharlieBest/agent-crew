@@ -1,0 +1,72 @@
+# agent-crew example: an MSP ops team. ${ENV_VARS} are expanded.
+workspace: workspace            # the only folder bots can read/write
+data_dir: .crew                 # memory.db, audit.jsonl, bot-written skills
+skills_dirs: [skills]           # shared, human-written skills
+self_improve: true              # bots draft a reusable skill after multi-step tasks (create_skill is 'ask' below)
+max_delegation_depth: 2
+approval_timeout_secs: 600      # unanswered approvals are denied
+
+# Default model for all bots. Any OpenAI-compatible endpoint works: llm-router, OpenAI, DeepSeek, Groq, Ollama...
+model: {provider: anthropic, model: claude-sonnet-4-5}
+# model: {provider: router, model: auto, base_url: http://localhost:8090/v1}   # via llm-router
+# model: {provider: ollama, model: qwen2.5:14b}
+
+# Code execution only ever happens inside agent-sandbox, never on this host.
+sandbox_url: http://127.0.0.1:8099
+sandbox_token_env: SANDBOX_TOKEN
+
+chief: chief
+bots:
+  chief:
+    role: Chief of Staff. Plans the work, delegates to specialists, combines their results and asks the human when a decision is theirs.
+    soul: souls/chief.md
+    tools: [delegate, memory_*, recall_conversations, use_skill, schedule_task, send_message]
+  netops:
+    role: Network engineer for the client FortiGate estate. Read-only - proposes changes, never makes them.
+    soul: souls/netops.md
+    model: {provider: anthropic, model: claude-sonnet-4-5}
+    tools: [mcp__fortigate__*, memory_*, use_skill, create_skill, read_file, write_file]
+  analyst:
+    role: Data analyst. Crunches CSVs and logs with Python in the sandbox and reports numbers, not guesses.
+    model: {provider: deepseek, model: deepseek-chat}
+    tools: [run_code, read_file, write_file, list_files, memory_*, use_skill, create_skill]
+  comms:
+    role: Writes client-facing emails, incident reports and summaries in plain English.
+    soul: souls/comms.md
+    tools: [read_file, write_file, memory_*, use_skill, send_message]
+
+mcp:
+  fortigate:                    # github.com/CharlieBest/fortigate-mcp
+    command: fortigate-mcp
+    args: [--config, fortigate.yaml]
+
+policy:
+  default: deny                 # anything not listed is blocked
+  rules:
+    - {bot: "*", tool: "memory_*", decision: allow}
+    - {bot: "*", tool: recall_conversations, decision: allow}
+    - {bot: "*", tool: use_skill, decision: allow}
+    - {bot: "*", tool: read_file, decision: allow}
+    - {bot: "*", tool: list_files, decision: allow}
+    - {bot: chief, tool: delegate, decision: allow}
+    - {bot: netops, tool: "mcp__fortigate__*", decision: allow}
+    - {bot: analyst, tool: run_code, decision: allow}
+    - {bot: "*", tool: write_file, when: {path: "reports/*"}, decision: allow}
+    - {bot: "*", tool: write_file, decision: ask, reason: writing outside reports/}
+    - {bot: "*", tool: create_skill, decision: ask, reason: new skills change future behaviour}
+    - {bot: "*", tool: send_message, when: {channel: "re:^(telegram|http)$"}, decision: allow}
+    - {bot: chief, tool: schedule_task, decision: ask}
+
+schedule:
+  - name: morning-briefing
+    every: weekdays 07:45
+    task: Use the morning-briefing skill and send me the result.
+    deliver: telegram
+
+channels:
+  http:
+    listen: 127.0.0.1:8095
+    token_env: CREW_HTTP_TOKEN
+  telegram:
+    token_env: TELEGRAM_BOT_TOKEN
+    allowed_chat_ids: [123456789]   # your chat id only
