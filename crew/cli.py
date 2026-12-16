@@ -3,9 +3,12 @@
   crew init                 write an example crew.yaml
   crew chat                 talk to the Chief of Staff in the terminal (inline approvals)
   crew run "task" [--bot]   one-shot task
-  crew serve                HTTP API + Telegram + scheduler
-  crew audit verify|tail    check the hash-chained audit log
-  crew skills               list skills each bot can use
+  crew serve                web UI + HTTP/AG-UI API + Slack + Telegram + scheduler
+  crew audit verify|tail|head   check the hash-chained audit log
+  crew skills [stats|curate]    list skills, usage, archive stale bot-written ones
+  crew undo [snapshot]      list recent file writes, or restore one
+  crew usage                token usage per bot (and budgets)
+  crew export out.jsonl     recorded runs as fine-tuning / eval data
   crew demo                 offline demo, no API key needed
 """
 
@@ -42,9 +45,19 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--bot")
     sub.add_parser("serve")
     a_ = sub.add_parser("audit")
-    a_.add_argument("action", choices=["verify", "tail"])
+    a_.add_argument("action", choices=["verify", "tail", "head"])
     a_.add_argument("-n", type=int, default=20)
-    sub.add_parser("skills")
+    sk = sub.add_parser("skills")
+    sk.add_argument("action", nargs="?", choices=["list", "stats", "curate"], default="list")
+    sk.add_argument("--stale-days", type=float, default=60)
+    sk.add_argument("--apply", action="store_true", help="actually archive (default is a dry run)")
+    u = sub.add_parser("undo")
+    u.add_argument("snapshot", nargs="?")
+    sub.add_parser("usage")
+    ex = sub.add_parser("export")
+    ex.add_argument("out")
+    ex.add_argument("--bot")
+    ex.add_argument("--all", action="store_true", help="include runs that hit errors, denials or limits")
     d = sub.add_parser("demo")
     d.add_argument("--deny", action="store_true", help="deny approval requests to see the policy gateway block them")
     a = ap.parse_args(argv)
@@ -102,6 +115,14 @@ def main(argv: list[str] | None = None) -> int:
 
             crew.approver = crew.approvals.request
             ch = crew.config.get("channels") or {}
+            slack = None
+            if ch.get("slack"):
+                from .channels.slack import Slack
+
+                sc = ch["slack"]
+                slack = Slack(crew, os.environ[sc.get("token_env", "SLACK_BOT_TOKEN")], os.environ[sc.get("signing_secret_env", "SLACK_SIGNING_SECRET")],
+                              sc.get("allowed_channels", []), sc.get("allowed_users"), sc.get("approvals_channel"))
+                print("slack: /slack/events + /slack/interactions")
             tg = ch.get("telegram")
             if tg:
                 import threading
@@ -114,18 +135,49 @@ def main(argv: list[str] | None = None) -> int:
             http = ch.get("http") or {}
             host, port = (http.get("listen") or "127.0.0.1:8095").rsplit(":", 1)
             token = os.getenv(http["token_env"]) if http.get("token_env") else None
-            print(f"http: http://{host}:{port}  jobs: {[j['name'] for j in crew.scheduler.jobs]}")
-            uvicorn.run(build_app(crew, token), host=host, port=int(port), log_level="warning")
+            if not token and host not in ("127.0.0.1", "localhost", "::1"):
+                sys.exit(f"refusing to listen on {host} without a token - set channels.http.token_env")
+            print(f"web UI: http://{host}:{port}  ·  AG-UI: POST /agui  ·  jobs: {[j['name'] for j in crew.scheduler.jobs]}")
+            uvicorn.run(build_app(crew, token, slack), host=host, port=int(port), log_level="warning")
         elif a.cmd == "audit":
             if a.action == "verify":
                 ok, detail = crew.audit.verify()
                 print(("✅ " if ok else "❌ ") + detail)
                 return 0 if ok else 1
+            if a.action == "head":
+                print(json.dumps(crew.audit.head()))
+                return 0
             for e in crew.audit.tail(a.n):
                 print(json.dumps(e))
         elif a.cmd == "skills":
-            for name, b in crew.bots.items():
-                print(f"{name}:\n" + "\n".join("  " + line for line in b.skills.index().splitlines()))
+            if a.action == "list":
+                for name, b in crew.bots.items():
+                    print(f"{name}:\n" + "\n".join("  " + line for line in b.skills.index().splitlines()))
+            elif a.action == "stats":
+                import datetime as dt
+
+                for k, v in sorted(crew.curator.stats().items(), key=lambda kv: -kv[1]["uses"]):
+                    print(f"  {k:<36} {v['uses']:>4} uses  last {dt.datetime.fromtimestamp(v['last_used']):%Y-%m-%d %H:%M}")
+            else:
+                moved = crew.curator.archive_stale(a.stale_days, dry_run=not a.apply)
+                verb = "archived" if a.apply else "would archive (use --apply)"
+                print(f"{verb} {len(moved)} bot-written skills unused for {a.stale_days:g}+ days: {moved}")
+        elif a.cmd == "undo":
+            if not a.snapshot:
+                for sn in crew.snapshots.list(20):
+                    print(f"  {sn['id']}  {sn['bot']:<8} {'changed' if sn['existed'] else 'created'} {sn['path']}")
+            else:
+                print(crew.snapshots.restore(a.snapshot))
+                crew.audit.record(event="snapshot_restore", snapshot=a.snapshot, by="cli")
+        elif a.cmd == "usage":
+            for r in crew.budget.report():
+                lim = f" / {r['limit']:,}" if r["limit"] else ""
+                print(f"  {r['day']}  {r['bot']:<10} {r['prompt_tokens'] + r['completion_tokens']:>10,}{lim} tokens  {r['calls']} calls")
+        elif a.cmd == "export":
+            from .export import export_trajectories
+
+            n = export_trajectories(crew.trajectories_path, Path(a.out), bot=a.bot, only_ok=not a.all)
+            print(f"wrote {n} conversations to {a.out}")
     finally:
         crew.close()
     return 0

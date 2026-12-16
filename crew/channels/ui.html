@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agent-crew</title>
+<style>
+  :root {
+    --bg: #0d1014; --panel: #13171d; --panel2: #191e26; --line: #242b35; --text: #e6e9ee; --dim: #8b95a5;
+    --accent: #7cc4ff; --ok: #5fd39a; --warn: #f2c14e; --bad: #ff6b6b; --violet: #b59cff;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: -apple-system, "Segoe UI", Inter, system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 14px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  header h1 { font: 600 15px var(--mono); margin: 0; letter-spacing: .02em; }
+  header h1 span { color: var(--accent); }
+  .pill { font: 12px var(--mono); padding: 3px 9px; border-radius: 99px; border: 1px solid var(--line); color: var(--dim); }
+  .pill.ok { color: var(--ok); border-color: #2a4d3c; } .pill.bad { color: var(--bad); border-color: #5a2b2b; }
+  header .spacer { flex: 1; }
+  main { flex: 1; display: grid; grid-template-columns: 250px 1fr 380px; min-height: 0; }
+  aside, section { min-height: 0; overflow: auto; }
+  aside.left { border-right: 1px solid var(--line); padding: 14px; background: var(--panel); }
+  aside.right { border-left: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; }
+  h2 { font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--dim); margin: 4px 0 10px; }
+  .bot { padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 9px; background: var(--panel2); cursor: pointer; }
+  .bot.sel { border-color: var(--accent); }
+  .bot .name { font: 600 13px var(--mono); display: flex; align-items: center; gap: 7px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #3a4350; }
+  .dot.busy { background: var(--warn); box-shadow: 0 0 8px var(--warn); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .bot .role { color: var(--dim); font-size: 12px; margin: 4px 0 6px; }
+  .bot .meta { font: 11px var(--mono); color: var(--dim); }
+  .bar { height: 3px; background: #262d37; border-radius: 3px; margin-top: 6px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .tag { font: 10px var(--mono); padding: 1px 6px; border-radius: 4px; background: #1f2731; color: var(--accent); }
+  section.center { display: flex; flex-direction: column; }
+  #feed { flex: 1; overflow: auto; padding: 18px 22px; }
+  .msg { max-width: 760px; margin: 0 0 14px; }
+  .msg .who { font: 11px var(--mono); color: var(--dim); margin-bottom: 3px; }
+  .msg .body { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 13px; white-space: pre-wrap; }
+  .msg.you .body { background: #16283a; border-color: #23415c; }
+  .act { font: 12px var(--mono); color: var(--dim); margin: 3px 0; padding: 4px 9px; border-left: 2px solid var(--line); max-width: 760px; }
+  .act b { color: var(--text); font-weight: 500; }
+  .act.ok { border-color: var(--ok); } .act.blocked, .act.error { border-color: var(--bad); } .act.rejected { border-color: var(--warn); }
+  .act.step { border-color: var(--violet); color: var(--violet); }
+  .act .out { display: none; white-space: pre-wrap; color: #aab3c0; margin-top: 4px; max-height: 220px; overflow: auto; }
+  .act.open .out { display: block; }
+  .outc { float: right; }
+  .outc.ok { color: var(--ok); } .outc.blocked, .outc.error { color: var(--bad); } .outc.rejected, .outc.ask { color: var(--warn); }
+  form#chat { display: flex; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: var(--panel); }
+  textarea, input { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: 14px var(--sans); }
+  textarea { flex: 1; resize: none; height: 44px; }
+  textarea:focus, input:focus { outline: none; border-color: var(--accent); }
+  button { background: var(--accent); color: #081420; border: 0; border-radius: 8px; padding: 0 16px; font: 600 13px var(--sans); cursor: pointer; }
+  button.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); padding: 4px 10px; font-weight: 500; }
+  button.ok { background: var(--ok); } button.no { background: var(--bad); color: #fff; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); }
+  .tabs button { flex: 1; background: none; color: var(--dim); border-radius: 0; padding: 11px 0; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; border-bottom: 2px solid transparent; }
+  .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+  .badge { background: var(--warn); color: #000; border-radius: 99px; padding: 0 6px; margin-left: 4px; }
+  .pane { padding: 14px; overflow: auto; flex: 1; }
+  .card { border: 1px solid var(--line); background: var(--panel2); border-radius: 10px; padding: 11px; margin-bottom: 10px; }
+  .card.ask { border-color: #6b5520; box-shadow: 0 0 0 1px #3a2f12 inset; }
+  .card pre { font: 11px var(--mono); color: #aab3c0; white-space: pre-wrap; margin: 7px 0; max-height: 160px; overflow: auto; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .small { font-size: 12px; color: var(--dim); }
+  .mono { font-family: var(--mono); }
+  .empty { color: var(--dim); font-size: 13px; text-align: center; padding: 30px 0; }
+  #login { position: fixed; inset: 0; background: #000b; display: none; align-items: center; justify-content: center; }
+  #login .card { width: 340px; padding: 20px; }
+  @media (max-width: 1100px) { main { grid-template-columns: 1fr; } aside.left { display: none; } aside.right { max-height: 45vh; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>agent<span>-crew</span></h1>
+  <span id="chain" class="pill">audit …</span>
+  <span id="tokens" class="pill">tokens …</span>
+  <span class="spacer"></span>
+  <span id="conn" class="pill">offline</span>
+</header>
+<main>
+  <aside class="left"><h2>Crew</h2><div id="bots"></div></aside>
+  <section class="center">
+    <div id="feed"><div class="empty">Ask the crew something. Every tool call, delegation and approval shows up here live.</div></div>
+    <form id="chat"><textarea id="text" placeholder="Message the Chief of Staff… (Enter to send, Shift+Enter for a new line)"></textarea><button id="send">Send</button></form>
+  </section>
+  <aside class="right">
+    <div class="tabs" id="tabs">
+      <button data-t="approvals" class="on">Approvals<span id="nappr"></span></button>
+      <button data-t="memory">Memory</button><button data-t="skills">Skills</button>
+      <button data-t="schedule">Jobs</button><button data-t="undo">Undo</button><button data-t="audit">Audit</button>
+    </div>
+    <div class="pane" id="pane"></div>
+  </aside>
+</main>
+<div id="login"><div class="card"><h2>Crew token</h2><p class="small">This crew needs the bearer token from CREW_HTTP_TOKEN. It's kept in this browser only.</p>
+  <form id="lf" class="row"><input id="tok" type="password" style="flex:1" autocomplete="off"><button>Connect</button></form></div></div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let token = ""; try { token = localStorage.getItem("crew_token") || ""; } catch {}
+let tab = "approvals", session = null, target = null, lastSeq = 0, approvals = [];
+const H = () => token ? { authorization: "Bearer " + token } : {};
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", ...H(), ...(opts.headers || {}) } });
+  if (r.status === 401) { $("#login").style.display = "flex"; throw new Error("auth"); }
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+  return r.json();
+}
+$("#lf").onsubmit = e => { e.preventDefault(); token = $("#tok").value.trim(); try { localStorage.setItem("crew_token", token); } catch {} $("#login").style.display = "none"; boot(); };
+
+async function loadBots() {
+  const bots = await api("/bots");
+  $("#bots").innerHTML = bots.map(b => `
+    <div class="bot ${target === b.name ? "sel" : ""}" data-b="${esc(b.name)}">
+      <div class="name"><span class="dot ${b.busy ? "busy" : ""}"></span>${esc(b.name)} ${b.chief ? '<span class="tag">chief</span>' : ""}</div>
+      <div class="role">${esc(b.role)}</div>
+      <div class="meta">${esc(b.model)}</div>
+      <div class="meta">${b.tools.length} tools · ${b.skills.length} skills · ${b.tokens_today.toLocaleString()} tok${b.budget ? " / " + b.budget.toLocaleString() : ""}</div>
+      ${b.budget ? `<div class="bar"><i style="width:${Math.min(100, 100 * b.tokens_today / b.budget)}%"></i></div>` : ""}
+    </div>`).join("");
+  document.querySelectorAll(".bot").forEach(el => el.onclick = () => {
+    target = target === el.dataset.b ? null : el.dataset.b;
+    $("#text").placeholder = target ? `Message ${target} directly…` : "Message the Chief of Staff…";
+    loadBots();
+  });
+}
+async function loadHeader() {
+  const [a, u] = await Promise.all([api("/audit?n=1"), api("/usage")]);
+  $("#chain").className = "pill " + (a.chain_ok ? "ok" : "bad");
+  $("#chain").textContent = a.chain_ok ? "audit chain ✓" : "audit chain BROKEN";
+  $("#tokens").textContent = `${u.crew_today.toLocaleString()} tokens today${u.crew_limit ? " / " + u.crew_limit.toLocaleString() : ""}`;
+}
+
+function feed(html) {
+  const f = $("#feed"); if (f.querySelector(".empty")) f.innerHTML = "";
+  const near = f.scrollHeight - f.scrollTop - f.clientHeight < 80;
+  f.insertAdjacentHTML("beforeend", html);
+  if (near) f.scrollTop = f.scrollHeight;
+}
+const pad = d => `margin-left:${d * 22}px`;
+function onEvent(ev) {
+  lastSeq = Math.max(lastSeq, ev.seq);
+  const d = ev.depth || 0;
+  if (ev.type === "run_started" && d > 0) feed(`<div class="act step" style="${pad(d - 1)}">↳ <b>${esc(ev.bot)}</b> picked up: ${esc(ev.task.slice(0, 160))}</div>`);
+  if (ev.type === "tool_started") feed(`<div class="act" id="t-${esc(ev.call_id)}-${ev.seq}" data-call="${esc(ev.call_id)}" style="${pad(d)}" onclick="this.classList.toggle('open')">
+      <span class="outc">…</span><b>${esc(ev.bot)}</b> → ${esc(ev.tool)} <span>${esc(JSON.stringify(ev.args).slice(0, 110))}</span><div class="out"></div></div>`);
+  if (ev.type === "tool_finished") {
+    const el = [...document.querySelectorAll(`.act[data-call="${CSS.escape(ev.call_id || "")}"]`)].pop();
+    if (el) { el.classList.add(ev.outcome); const o = el.querySelector(".outc"); o.textContent = ev.outcome; o.className = "outc " + ev.outcome; el.querySelector(".out").textContent = ev.result; }
+  }
+  if (ev.type === "run_finished" && d > 0) feed(`<div class="act step" style="${pad(d - 1)}">✓ <b>${esc(ev.bot)}</b> reported back (${ev.tool_calls} tool calls)</div>`);
+  if (ev.type === "message_sent") feed(`<div class="act ok">📨 sent to <b>${esc(ev.channel)}</b>: ${esc(ev.text.slice(0, 200))}</div>`);
+  if (ev.type === "approval_requested") { feed(`<div class="act rejected" style="${pad(d)}">⚠ <b>${esc(ev.bot)}</b> needs approval for ${esc(ev.tool)} — see Approvals</div>`); refreshApprovals(); }
+  if (ev.type === "approval_resolved") refreshApprovals();
+  if (["run_started", "run_finished"].includes(ev.type)) loadBots().catch(() => {});
+  if (ev.type === "run_finished" && d === 0) { loadHeader().catch(() => {}); if (tab !== "approvals") render(); }
+}
+
+async function stream() {
+  while (true) {
+    try {
+      const r = await fetch("/events?since=" + lastSeq, { headers: H() });
+      if (r.status === 401) { $("#login").style.display = "flex"; return; }
+      $("#conn").className = "pill ok"; $("#conn").textContent = "live";
+      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = "";
+      while (true) {
+        const { value, done } = await rd.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i; while ((i = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+          if (chunk.startsWith("data: ")) onEvent(JSON.parse(chunk.slice(6)));
+        }
+      }
+    } catch (e) {}
+    $("#conn").className = "pill bad"; $("#conn").textContent = "reconnecting";
+    await new Promise(r => setTimeout(r, 2000));
+  }
+}
+
+$("#chat").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("#text").value.trim(); if (!text) return;
+  $("#text").value = ""; $("#send").disabled = true;
+  feed(`<div class="msg you"><div class="who">you${target ? " → " + esc(target) : ""}</div><div class="body">${esc(text)}</div></div>`);
+  try {
+    const r = await api("/message", { method: "POST", body: JSON.stringify({ text, session, bot: target }) });
+    session = r.session;
+    feed(`<div class="msg"><div class="who">${esc(target || "chief")}</div><div class="body">${esc(r.reply)}</div></div>`);
+  } catch (err) { if (err.message !== "auth") feed(`<div class="act error">error: ${esc(err.message)}</div>`); }
+  $("#send").disabled = false;
+};
+$("#text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chat").requestSubmit(); } };
+
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  tab = b.dataset.t; document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b)); render();
+});
+async function refreshApprovals() {
+  approvals = await api("/approvals");
+  $("#nappr").innerHTML = approvals.length ? `<span class="badge">${approvals.length}</span>` : "";
+  if (tab === "approvals") render();
+}
+window.decide = async (id, ok) => { await api(`/approvals/${id}`, { method: "POST", body: JSON.stringify({ approved: ok }) }); refreshApprovals(); };
+window.forget = async id => { await api(`/memory/${id}`, { method: "DELETE" }); render(); };
+window.restore = async id => { if (!confirm("Restore this file to how it was before the bot's write?")) return; const r = await api(`/snapshots/${id}/restore`, { method: "POST" }); alert(r.message); render(); };
+window.memsearch = () => render($("#mq").value);
+const when = t => t ? new Date(t * 1000).toLocaleString() : "never";
+
+async function render(q = "") {
+  const p = $("#pane");
+  try {
+    if (tab === "approvals") {
+      p.innerHTML = approvals.length ? approvals.map(a => `<div class="card ask">
+        <div class="row"><b class="mono">${esc(a.bot)}</b> wants <span class="tag">${esc(a.tool)}</span></div>
+        <pre>${esc(JSON.stringify(a.args, null, 1))}</pre><div class="small">${esc(a.reason)}</div>
+        <div class="row" style="margin-top:9px"><button class="ok" onclick="decide('${a.id}',true)">Approve</button><button class="no" onclick="decide('${a.id}',false)">Deny</button></div></div>`).join("")
+        : `<div class="empty">Nothing waiting. Actions with policy “ask” appear here.</div>`;
+    } else if (tab === "memory") {
+      const m = await api("/memory" + (q ? "?q=" + encodeURIComponent(q) : ""));
+      p.innerHTML = `<form class="row" style="margin-bottom:10px" onsubmit="event.preventDefault();memsearch()"><input id="mq" style="flex:1" placeholder="search memory" value="${esc(q)}"><button>Go</button></form>` +
+        (m.length ? m.map(f => `<div class="card"><div>${esc(f.text)}</div><div class="row small" style="margin-top:6px"><span class="tag">${esc(f.scope)}</span><span style="flex:1"></span><button class="ghost" onclick="forget(${f.id})">forget</button></div></div>`).join("") : `<div class="empty">No memories yet.</div>`);
+    } else if (tab === "skills") {
+      const s = await api("/skills");
+      p.innerHTML = s.length ? s.map(k => `<div class="card"><div class="row"><b class="mono">${esc(k.name)}</b>${k.bot_written ? `<span class="tag">written by ${esc(k.author)}</span>` : ""}</div>
+        <div class="small" style="margin:5px 0">${esc(k.description)}</div><div class="small mono">${k.uses} uses · last ${when(k.last_used)}</div></div>`).join("") : `<div class="empty">No skills yet.</div>`;
+    } else if (tab === "schedule") {
+      const j = await api("/schedule");
+      p.innerHTML = j.length ? j.map(x => `<div class="card"><div class="row"><b class="mono">${esc(x.name)}</b><span class="tag">${esc(x.every)}</span></div>
+        <div class="small" style="margin:5px 0">${esc(x.task)}</div><div class="small mono">next ${esc(x.next_run)} · ${x.runs} runs${x.deliver ? " · → " + esc(x.deliver) : ""}${x.last_error ? " · ⚠ " + esc(x.last_error) : ""}</div></div>`).join("") : `<div class="empty">No scheduled jobs.</div>`;
+    } else if (tab === "undo") {
+      const s = await api("/snapshots");
+      p.innerHTML = s.length ? s.map(x => `<div class="card"><div class="row"><b class="mono">${esc(x.path)}</b><span style="flex:1"></span><button class="ghost" onclick="restore('${x.id}')">undo</button></div>
+        <div class="small mono">${esc(x.bot)} ${x.existed ? "changed" : "created"} it · ${when(x.ts)}</div></div>`).join("") : `<div class="empty">No file changes yet. Every bot write is snapshotted here.</div>`;
+    } else if (tab === "audit") {
+      const a = await api("/audit?n=80");
+      p.innerHTML = `<div class="card ${a.chain_ok ? "" : "ask"}"><b>${a.chain_ok ? "✓ chain intact" : "✗ chain broken"}</b><div class="small">${esc(a.detail)}</div></div>` +
+        a.entries.slice().reverse().map(e => `<div class="act ${esc(e.outcome || "")}"><span class="outc ${esc(e.outcome || e.decision || "")}">${esc(e.outcome || e.event || "")}</span>
+          <b>${esc(e.bot || e.event || "")}</b> ${esc(e.tool || "")} <span class="small">${when(e.ts)}</span></div>`).join("");
+    }
+  } catch (e) { if (e.message !== "auth") p.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+async function boot() {
+  try { await Promise.all([loadBots(), loadHeader(), refreshApprovals()]); render(); stream(); } catch (e) {}
+}
+boot();
+</script>
+</body>
+</html>

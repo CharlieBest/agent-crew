@@ -15,12 +15,22 @@ model: {provider: anthropic, model: claude-sonnet-4-5}
 sandbox_url: http://127.0.0.1:8099
 sandbox_token_env: SANDBOX_TOKEN
 
+context_files: [USER.md]          # shared with every bot (who you are, house style)
+record_trajectories: false        # true → `crew export` training/eval data (contains conversation content)
+audit_key_env: CREW_AUDIT_KEY     # HMAC-keyed audit chain
+max_parallel: 4
+budgets:
+  crew_daily_tokens: 2000000
+  bots: {chief: 400000, netops: 800000, analyst: 400000, comms: 200000}
+web_search: {provider: brave, api_key_env: BRAVE_API_KEY}   # or tavily, or {provider: searxng, url: http://searx.lan}
+plugins: []                       # e.g. [plugins/halo.py] - your own code, loaded in-process
+
 chief: chief
 bots:
   chief:
     role: Chief of Staff. Plans the work, delegates to specialists, combines their results and asks the human when a decision is theirs.
     soul: souls/chief.md
-    tools: [delegate, memory_*, recall_conversations, use_skill, schedule_task, send_message]
+    tools: [delegate, delegate_parallel, memory_*, recall_conversations, use_skill, schedule_task, send_message, web_search, http_get]
   netops:
     role: Network engineer for the client FortiGate estate. Read-only - proposes changes, never makes them.
     soul: souls/netops.md
@@ -48,7 +58,9 @@ policy:
     - {bot: "*", tool: use_skill, decision: allow}
     - {bot: "*", tool: read_file, decision: allow}
     - {bot: "*", tool: list_files, decision: allow}
-    - {bot: chief, tool: delegate, decision: allow}
+    - {bot: chief, tool: "delegate*", decision: allow}
+    - {bot: "*", tool: web_search, decision: allow}
+    - {bot: "*", tool: http_get, decision: allow}
     - {bot: netops, tool: "mcp__fortigate__*", decision: allow}
     - {bot: analyst, tool: run_code, decision: allow}
     - {bot: "*", tool: write_file, when: {path: "reports/*"}, decision: allow}
@@ -67,6 +79,11 @@ channels:
   http:
     listen: 127.0.0.1:8095
     token_env: CREW_HTTP_TOKEN
+  slack:
+    token_env: SLACK_BOT_TOKEN
+    signing_secret_env: SLACK_SIGNING_SECRET
+    allowed_channels: [C0123456789]   # channel / DM ids
+    allowed_users: [U0123456789]      # who may talk to and approve for the crew
   telegram:
     token_env: TELEGRAM_BOT_TOKEN
     allowed_chat_ids: [123456789]   # your chat id only

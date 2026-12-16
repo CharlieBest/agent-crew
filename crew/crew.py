@@ -3,8 +3,11 @@ The Chief of Staff receives every message and coordinates the specialists via `d
 
 from __future__ import annotations
 
+import importlib.util
+import json
 import os
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
@@ -14,15 +17,18 @@ import yaml
 
 from . import llm as llms
 from .bot import Bot
+from .events import EventBus
 from .mcp import MCPClient
 from .memory import Memory
 from .policy import AuditLog, Policy, deny_all
+from .safety import Budget, Snapshots
 from .scheduler import Scheduler
-from .skills import SkillLibrary
+from .skills import Curator, SkillLibrary
 from .tools import builtin_tools, mcp_tools, select
+from .web import WebSearch
 
 DEFAULT_TOOLS = {
-    "chief": ["delegate", "memory_*", "recall_conversations", "use_skill", "schedule_task", "send_message", "list_files", "read_file"],
+    "chief": ["delegate", "delegate_parallel", "memory_*", "recall_conversations", "use_skill", "schedule_task", "send_message", "list_files", "read_file"],
 }
 
 
@@ -71,14 +77,33 @@ class Crew:
         data = self.base / config.get("data_dir", ".crew")
         self.workspace = (self.base / config.get("workspace", "workspace")).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        data.mkdir(parents=True, exist_ok=True)
+        self.data_dir = data
         self.memory = Memory(data / "memory.db")
-        self.audit = AuditLog(data / "audit.jsonl")
+        self.events = EventBus()
+        budgets = config.get("budgets") or {}
+        self.budget = Budget(data / "usage.db", {k: int(v) for k, v in (budgets.get("bots") or {}).items()},
+                             int(budgets["crew_daily_tokens"]) if budgets.get("crew_daily_tokens") else None)
+        self.snapshots = Snapshots(data / "snapshots", self.workspace, int(config.get("keep_snapshots", 500)))
+        self.curator = Curator(data / "memory.db", data / "skills", data / "skills-archive")
+        self.web_search = WebSearch(config.get("web_search"))
+        self.allow_private_urls = bool(config.get("allow_private_urls", False))
+        self.max_parallel = int(config.get("max_parallel", 4))
+        self.record_trajectories = bool(config.get("record_trajectories", False))
+        self.trajectories_path = data / "trajectories.jsonl"
+        self._traj_lock = threading.Lock()
+        self.context_text = self._load_context(config.get("context_files") or [])
+        self.hooks: dict[str, list[Callable]] = {"pre_tool": [], "post_tool": []}
+        akey = os.getenv(config["audit_key_env"]) if config.get("audit_key_env") else None
+        self.audit = AuditLog(data / "audit.jsonl", akey.encode() if akey else None)
         pol = config.get("policy") or {}
         self.policy = Policy(pol.get("rules"), pol.get("default", "deny"))
         self.sandbox_url = config.get("sandbox_url")
         self.sandbox_token = os.getenv(config.get("sandbox_token_env", "")) if config.get("sandbox_token_env") else None
         self.max_delegation_depth = int(config.get("max_delegation_depth", 2))
         self.approvals = Approvals(float(config.get("approval_timeout_secs", 600)))
+        self.approvals.notify.append(lambda item: self.events.emit(
+            "approval_requested", session=self.bots[item["bot"]].session if item["bot"] in self.bots else None, **item))
         self.approver: Callable[[str, str, dict, str], bool] = deny_all
         self.channels: dict[str, Callable[[str], None]] = {}
         self.scheduler = Scheduler(self._run_job)
@@ -90,7 +115,8 @@ class Crew:
             except Exception as e:  # noqa: BLE001 - a missing MCP server shouldn't stop the crew
                 self.audit.record(event="mcp_error", server=name, error=str(e))
 
-        all_tools = {**builtin_tools(self), **mcp_tools(self)}
+        self.all_tools = all_tools = {**builtin_tools(self), **mcp_tools(self)}
+        self.tool_patterns: dict[str, list[str]] = {}
         factory = llm_factory or llms.build
         default_model = config.get("model") or {"provider": "router", "model": "auto"}
         shared_skills = [self.base / d for d in config.get("skills_dirs", ["skills"])]
@@ -104,8 +130,9 @@ class Crew:
                 soul = sp.read_text() if sp.exists() else str(b["soul"])
             own = data / "skills" / name
             patterns = b.get("tools") or DEFAULT_TOOLS.get(name, ["memory_*", "use_skill"])
-            if name != self.chief_name:
-                patterns = [p for p in patterns if p != "delegate"]  # only the chief delegates: no loops
+            if name != self.chief_name:  # only the chief delegates: no loops
+                patterns = [p for p in patterns if not p.startswith("delegate")]
+            self.tool_patterns[name] = patterns
             self.bots[name] = Bot(
                 self, name, b.get("role", name), factory(b.get("model") or default_model), select(all_tools, patterns),
                 SkillLibrary([own, *shared_skills], writable=own), soul=soul,
@@ -114,6 +141,44 @@ class Crew:
             )
         for j in config.get("schedule") or []:
             self.scheduler.add(j["name"], j["every"], j["task"], j.get("bot"), j.get("deliver"))
+        for plugin in config.get("plugins") or []:
+            load_plugin(self, self.base / plugin)
+
+    def _load_context(self, files: list[str]) -> str:
+        """USER.md / AGENTS.md style context shared with every bot (like Hermes' USER.md or Claude's CLAUDE.md)."""
+        parts = []
+        for f in files:
+            p = self.base / f
+            if p.is_file():
+                parts.append(f"## Context: {p.name}\n{p.read_text()[:4000].strip()}")
+        return "\n\n".join(parts)
+
+    def on(self, point: str, fn: Callable | None = None):
+        """Register a hook. pre_tool(bot, tool, args) -> None | str (block reason) | dict (new args);
+        post_tool(bot, tool, args, result) -> None | str (replacement result). Usable as a decorator."""
+        if point not in self.hooks:
+            raise ValueError(f"unknown hook point {point!r} (pre_tool, post_tool; use crew.events.subscribe for events)")
+        if fn is None:
+            return lambda f: self.on(point, f) or f
+        self.hooks[point].append(fn)
+        return fn
+
+    def add_tool(self, tool) -> None:
+        """For plugins: register a tool; bots get it if their `tools` patterns match its name. Policy still applies."""
+        import fnmatch
+
+        self.all_tools[tool.name] = tool
+        for name, bot in self.bots.items():
+            if any(fnmatch.fnmatchcase(tool.name, p) for p in self.tool_patterns[name]):
+                bot.tools[tool.name] = tool
+
+    def record_trajectory(self, bot: Bot, messages: list[dict], tools: list[dict], status: str) -> None:
+        if not self.record_trajectories:
+            return
+        row = {"ts": time.time(), "bot": bot.name, "session": bot.session, "depth": bot.depth, "status": status,
+               "model": getattr(bot.llm, "name", "?"), "messages": messages, "tools": tools}
+        with self._traj_lock, self.trajectories_path.open("a") as f:
+            f.write(json.dumps(row, default=str) + "\n")
 
     @classmethod
     def from_file(cls, path: str | Path, **kw) -> Crew:
@@ -127,6 +192,7 @@ class Crew:
     def approve(self, bot: str, tool: str, args: dict, reason: str) -> bool:
         ok = self.approver(bot, tool, args, reason)
         self.audit.record(event="approval", bot=bot, tool=tool, approved=ok)
+        self.events.emit("approval_resolved", bot=bot, tool=tool, approved=ok, session=self.bots[bot].session if bot in self.bots else None)
         return ok
 
     def send(self, channel: str, text: str) -> str:
@@ -134,6 +200,7 @@ class Crew:
         if not fn:
             return f"ERROR: channel {channel!r} not connected (available: {', '.join(self.channels) or 'none'})"
         fn(text)
+        self.events.emit("message_sent", channel=channel, text=text[:2000])
         return f"sent to {channel}"
 
     def handle(self, text: str, session: str | None = None, bot: str | None = None) -> str:
@@ -149,3 +216,17 @@ class Crew:
         self.scheduler.stop()
         for c in self.mcp.values():
             c.close()
+
+
+def load_plugin(crew: Crew, path: Path) -> None:
+    """A plugin is a .py file with register(crew). It can add hooks, subscribe to events, add channels or tools.
+    Plugins are your own code running in-process - only load files you wrote or reviewed."""
+    spec = importlib.util.spec_from_file_location(f"crew_plugin_{path.stem}", path)
+    if not spec or not spec.loader:
+        raise ValueError(f"can't load plugin {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    if not hasattr(mod, "register"):
+        raise ValueError(f"plugin {path} has no register(crew) function")
+    mod.register(crew)
+    crew.audit.record(event="plugin_loaded", plugin=str(path.name))

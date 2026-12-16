@@ -10,6 +10,8 @@
                  every tool call ──▶ policy (allow / ask / deny) ──▶ human approval ──▶ hash-chained audit log
 ```
 
+![agent-crew web UI: the chief delegates to netops, every tool call streams live, and a create_skill action waits in the approvals inbox](docs/ui.png)
+
 ## What it does
 
 | | |
@@ -23,6 +25,18 @@
 | **Safe code execution** | `run_code` only runs inside [agent-sandbox](https://github.com/CharlieBest/agent-sandbox) (namespaces, Landlock, seccomp). It refuses if no sandbox is configured, and it never runs on the host. |
 | **Scheduling** | `30m`, `daily 08:00`, `weekdays 07:45`, `mon,thu 17:00`. Output is delivered to a channel, and bots can schedule jobs (policy-gated). |
 | **Channels** | Terminal REPL, an HTTP API (bearer token, approvals, outbox, audit, memory), and Telegram (long polling, chat allow-list required). |
+| **Parallel delegation** | `delegate_parallel` sends independent sub-tasks to several specialists at once and collects the results. |
+| **Web UI** | `crew serve` opens a live console showing each tool call and delegation as it happens. It has an approvals inbox with Approve/Deny buttons, and tabs for memory (search/forget), skills (usage), jobs, undo and the audit chain. |
+| **AG-UI endpoint** | `POST /agui` streams runs as [AG-UI](https://github.com/ag-ui-protocol/ag-ui) events (text, tool calls, steps per specialist, approvals as CUSTOM events), so CopilotKit/OpenBot-style front-ends can drive the crew. |
+| **Slack** | Events API + interactive Approve/Deny buttons. Every request is verified with the signing secret (with replay protection), retries are de-duplicated, there's a channel/user allow-list, and each Slack thread is one conversation. |
+| **Undo any write** | Every `write_file` is snapshotted first. `crew undo` or the UI restores the old version, or removes a file the bot created. |
+| **Token budgets** | Daily limits per bot and for the whole crew, stored in SQLite (they survive restarts). A bot stops cleanly when it's over its limit. |
+| **Web search + safe fetch** | Brave, Tavily or SearXNG. `http_get` returns readable text and blocks private, loopback and metadata IPs, including on every redirect hop (SSRF). |
+| **Skill curator** | Tracks skill usage, refuses near-duplicate skills ("improve the existing one instead"), and `crew skills curate` archives bot-written skills that have gone stale. Human-written skills are never touched. |
+| **Hooks & plugins** | `pre_tool` can veto or rewrite arguments and `post_tool` can redact results. A plugin is a `.py` file with `register(crew)` that can add tools, hooks, event subscribers or channels. |
+| **Context files** | `USER.md` / `AGENTS.md` are shared with every bot. |
+| **Training-data export** | `record_trajectories: true` → `crew export out.jsonl` writes clean runs only, in OpenAI fine-tuning format (for distillation or eval cases). |
+| **Keyed audit** | Set `audit_key_env` to make links HMAC-SHA256, so editing the file *and* recomputing the hashes is still detected. `crew audit head` gives an anchor you can store elsewhere. |
 | **Any model** | Anthropic native, or anything OpenAI-compatible: OpenAI, DeepSeek, Groq, Mistral, Together, OpenRouter, Ollama, or [llm-router](https://github.com/CharlieBest/llm-router) for cost-based routing. Each bot can use a different model. |
 
 ## Try it (no API key)
@@ -54,7 +68,11 @@ crew init                           # writes crew.yaml (MSP ops example: chief, 
 export ANTHROPIC_API_KEY=...        # or DEEPSEEK_API_KEY / OPENAI_API_KEY / an Ollama model
 crew chat                           # terminal; approvals prompt inline
 crew run "Summarise yesterday's firewall alerts for Tattu" --bot netops
-crew serve                          # HTTP on 127.0.0.1:8095 + Telegram + scheduler
+crew serve                          # web UI on http://127.0.0.1:8095 + AG-UI + Slack + Telegram + scheduler
+crew undo                           # list recent bot writes;  crew undo <id> restores one
+crew skills curate --stale-days 60  # dry run; --apply to archive
+crew usage                          # tokens per bot per day
+crew export runs.jsonl              # clean runs → fine-tuning / eval data
 crew audit verify
 ```
 
@@ -71,7 +89,35 @@ policy:
     - {bot: "*", tool: create_skill, decision: ask, reason: new skills change future behaviour}
 ```
 
-HTTP API: `POST /message {text, session?, bot?}`, `GET /approvals`, `POST /approvals/{id} {approved}`, `GET /outbox`, `GET /audit`, `GET /memory?q=`, `GET /health`.
+HTTP API (bearer token): `POST /message`, `GET /events` (SSE), `POST /agui` (AG-UI SSE), `GET /bots`, `GET|POST /approvals`, `GET /memory?q=`, `DELETE /memory/{id}`, `GET /skills`, `GET /schedule`, `GET /usage`, `GET /snapshots`, `POST /snapshots/{id}/restore`, `GET /audit`, `GET /outbox`. Slack: `POST /slack/events`, `POST /slack/interactions` (signature-verified).
+
+A plugin, e.g. `plugins/halo.py`:
+
+```python
+from crew.tools import Tool, obj
+
+def register(crew):
+    crew.add_tool(Tool("halo_ticket", "Look up a HaloPSA ticket", obj({"id": {"type": "integer"}}, ["id"]),
+                       lambda bot, id: halo_api(f"/tickets/{id}")))       # still goes through the policy gateway
+
+    @crew.on("post_tool")
+    def redact(bot, tool, args, result):
+        return result.replace(os.environ["HALO_SECRET"], "[REDACTED]")
+```
+
+## vs Hermes Agent and OpenBot
+
+| | agent-crew | Hermes Agent | OpenBot |
+|---|---|---|---|
+| Multi-agent team with a coordinator | ✅ chief + specialists, parallel | ✅ child agents | ✅ coworkers |
+| Policy before each action + audit after | ✅ allow/ask/deny, arg rules, keyed hash chain | ⚠️ approvals, snapshots | ✅ core feature |
+| Self-written skills + curator | ✅ | ✅ (plus a Skills Hub) | ➖ |
+| Memory | ✅ SQLite FTS | ✅ plus external providers | ✅ per-project context |
+| Each agent gets its own browser/computer | ❌ (code runs in agent-sandbox) | ✅ browser, computer use | ✅ core feature |
+| Channels | Web UI, Slack, Telegram, HTTP, CLI | many (Telegram, Discord, Slack, WhatsApp, SMS…) | web, desktop, mobile, Slack |
+| Voice / images / vision | ❌ | ✅ | ➖ |
+| Multi-user, RBAC, Kubernetes | ❌ single team | ➖ | ✅ |
+| Small enough to read in an afternoon | ✅ ~2k lines | ❌ | ❌ |
 
 ## Design notes
 
@@ -83,6 +129,6 @@ HTTP API: `POST /message {text, session?, bot?}`, `GET /approvals`, `POST /appro
 
 ## Tests
 
-`pytest -q` runs 34 tests: delegation and depth limits, policy ordering, globs and argument rules, deny/reject paths that never execute, audit-chain tamper detection, memory scoping and FTS, skill self-creation and reuse, path traversal, scheduler parsing and delivery, the approval queue and timeout, the MCP client against a fake server (and the real fortigate-mcp if it's installed), HTTP auth, and the offline demo.
+`pytest -q` runs 60 tests: parallel delegation timing, event traces, budgets that survive a restart, undo, hooks and plugins, the curator, SSRF (including redirects to metadata IPs), Brave search parsing, keyed-audit tamper detection, trajectory export, the AG-UI event order, Slack signatures, replay, dedupe and approval buttons, the web API, plus delegation and depth limits, policy ordering, globs and argument rules, deny/reject paths that never execute, audit-chain tamper detection, memory scoping and FTS, skill self-creation and reuse, path traversal, scheduler parsing and delivery, the approval queue and timeout, the MCP client against a fake server (and the real fortigate-mcp if it's installed), HTTP auth, and the offline demo.
 
 MIT licensed.

@@ -75,3 +75,76 @@ class SkillLibrary:
         (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {desc}\nauthor: {author}\n---\n\n{instructions.strip()}\n")
         self.reload()
         return self.skills[name]
+
+
+def _words(s: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if len(w) > 2}
+
+
+def similarity(a: str, b: str) -> float:
+    wa, wb = _words(a), _words(b)
+    return len(wa & wb) / len(wa | wb) if wa and wb else 0.0
+
+
+class Curator:
+    """Keeps bot-written skills healthy: usage tracking, near-duplicate detection, archiving stale ones.
+    Human-written skills (skills_dirs) are never touched - only .crew/skills/<bot>/."""
+
+    def __init__(self, db_path: Path, bot_skills_root: Path, archive: Path):
+        import sqlite3
+        import threading
+
+        self.root, self.archive = bot_skills_root, archive
+        self.db = sqlite3.connect(db_path, check_same_thread=False)
+        self.lock = threading.Lock()
+        self.db.execute("CREATE TABLE IF NOT EXISTS skill_usage(skill TEXT, bot TEXT, ts REAL)")
+
+    def record(self, skill: str, bot: str) -> None:
+        import time
+
+        with self.lock:
+            self.db.execute("INSERT INTO skill_usage VALUES (?,?,?)", (skill, bot, time.time()))
+            self.db.commit()
+
+    def stats(self) -> dict[str, dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT skill, COUNT(*), MAX(ts) FROM skill_usage GROUP BY skill").fetchall()
+        return {r[0]: {"uses": r[1], "last_used": r[2]} for r in rows}
+
+    def duplicate_of(self, lib: SkillLibrary, name: str, description: str, threshold: float = 0.6) -> str | None:
+        for s in lib.skills.values():
+            if s.name != name and similarity(s.description, description) >= threshold:
+                return s.name
+        return None
+
+    def bot_skills(self) -> list[tuple[str, str, Path]]:
+        out = []
+        for f in sorted(self.root.glob("*/*/SKILL.md")):
+            out.append((f.parent.parent.name, f.parent.name, f.parent))
+        return out
+
+    def stale(self, days: float, now: float | None = None) -> list[tuple[str, str, Path]]:
+        import time
+
+        now = now or time.time()
+        st = self.stats()
+        out = []
+        for bot, name, d in self.bot_skills():
+            last = (st.get(name) or {}).get("last_used") or (d / "SKILL.md").stat().st_mtime
+            if now - last > days * 86400:
+                out.append((bot, name, d))
+        return out
+
+    def archive_stale(self, days: float, now: float | None = None, dry_run: bool = False) -> list[str]:
+        import shutil
+
+        moved = []
+        for bot, name, d in self.stale(days, now):
+            moved.append(f"{bot}/{name}")
+            if not dry_run:
+                dest = self.archive / bot / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.exists():
+                    shutil.rmtree(dest)
+                shutil.move(str(d), dest)
+        return moved

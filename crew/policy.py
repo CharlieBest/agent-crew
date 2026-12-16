@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import hmac
 import json
 import re
 import threading
@@ -71,9 +72,13 @@ class Policy:
 
 
 class AuditLog:
-    """Append-only JSONL. Each entry includes the hash of the previous entry (a hash chain)."""
+    """Append-only JSONL. Each entry includes the hash of the previous entry (a hash chain).
 
-    def __init__(self, path: str | Path):
+    With a key (audit_key_env), links are HMAC-SHA256, so someone who can edit the file still can't rebuild a valid
+    chain without the key. Ship `head()` somewhere else now and then (Slack, a ticket) to also catch truncation."""
+
+    def __init__(self, path: str | Path, key: bytes | None = None):
+        self.key = key
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -89,9 +94,13 @@ class AuditLog:
                     last = json.loads(line)["hash"]
         return last
 
-    @staticmethod
-    def _hash(prev: str, body: dict) -> str:
-        return hashlib.sha256((prev + json.dumps(body, sort_keys=True, default=str)).encode()).hexdigest()
+    def _hash(self, prev: str, body: dict) -> str:
+        data = (prev + json.dumps(body, sort_keys=True, default=str)).encode()
+        return hmac.new(self.key, data, hashlib.sha256).hexdigest() if self.key else hashlib.sha256(data).hexdigest()
+
+    def head(self) -> dict:
+        n = sum(1 for line in self.path.open() if line.strip()) if self.path.exists() else 0
+        return {"entries": n, "head": self._last, "keyed": bool(self.key)}
 
     def record(self, **event: Any) -> dict:
         with self._lock:
