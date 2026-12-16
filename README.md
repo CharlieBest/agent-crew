@@ -10,7 +10,9 @@
                  every tool call ──▶ policy (allow / ask / deny) ──▶ human approval ──▶ hash-chained audit log
 ```
 
-![agent-crew web UI: the chief delegates to netops, every tool call streams live, and a create_skill action waits in the approvals inbox](docs/ui.png)
+![agent-crew: the concierge bot uses its own browser on a booking portal. It refuses to type into the password field, and an admin takes over the bot's computer from the UI](docs/ui-computer.png)
+
+![Multi-user approvals: sam asked, so under the four-eyes rule someone else (charlie, admin) has to approve the client message](docs/ui-rbac.png)
 
 ## What it does
 
@@ -25,6 +27,11 @@
 | **Safe code execution** | `run_code` only runs inside [agent-sandbox](https://github.com/CharlieBest/agent-sandbox) (namespaces, Landlock, seccomp). It refuses if no sandbox is configured, and it never runs on the host. |
 | **Scheduling** | `30m`, `daily 08:00`, `weekdays 07:45`, `mon,thu 17:00`. Output is delivered to a channel, and bots can schedule jobs (policy-gated). |
 | **Channels** | Terminal REPL, an HTTP API (bearer token, approvals, outbox, audit, memory), and Telegram (long polling, chat allow-list required). |
+| **Each agent gets its own computer** | A bot with `computer: true` gets a real Chromium browser with a **persistent profile**, so sign-ins survive restarts. It also gets its own disk and a shell. In production these run in its own hardened container (Docker) or StatefulSet (Kubernetes): non-root, read-only root, all capabilities dropped, its own volume, and only the crew can reach its API. Tools: `browser_navigate/snapshot/click/type/press/back` and `computer_shell/read_file/write_file/list_files`. |
+| **Guards next to the browser** | Every request the page makes is checked against private, loopback and metadata IPs (not just navigations). Bots are **never** allowed to type into password, card or one-time-code fields. A human does that. |
+| **Human takeover** | The UI's Computers tab shows a live view of each bot's browser. *Take control* pauses the bot's browser tools. You can click on the screen, type (never logged), scroll or go to a URL, e.g. to sign it in, and then *Hand back*. |
+| **Many users and permissions** | Roles are viewer, operator and admin. Each person can be limited to certain bots (globs), and can be allowed or not allowed to approve. Bots can be `private` (owner + admins only). Users can't join each other's conversations, and the live event stream only shows your own sessions. **Four-eyes**: nobody can approve an action their own request caused. Tokens are shown once and stored as hashes. SSO works via `auth.trusted_header` (oauth2-proxy / Entra ID) from trusted proxy IPs only. Every human action is audited with the person's name. |
+| **Kubernetes** | Helm chart: the crew Deployment plus one StatefulSet + PVC + Service + **NetworkPolicy** per computer. Only the crew may call a computer, and a computer may only reach public IPs on 80/443. It also includes per-bot tokens in a Secret that survives upgrades, restricted pod security, an optional Ingress, and `docker-compose.yml` for single-host installs. |
 | **Parallel delegation** | `delegate_parallel` sends independent sub-tasks to several specialists at once and collects the results. |
 | **Web UI** | `crew serve` opens a live console showing each tool call and delegation as it happens. It has an approvals inbox with Approve/Deny buttons, and tabs for memory (search/forget), skills (usage), jobs, undo and the audit chain. |
 | **AG-UI endpoint** | `POST /agui` streams runs as [AG-UI](https://github.com/ag-ui-protocol/ag-ui) events (text, tool calls, steps per specialist, approvals as CUSTOM events), so CopilotKit/OpenBot-style front-ends can drive the crew. |
@@ -59,6 +66,26 @@ crew demo --deny   # same, with every approval rejected - watch the gateway bloc
   chief   delegate                           allow → ok
   chief   send_message                       ask   → ok
 skills written by the crew: ['.crew/skills/netops/fortigate-quarterly-audit/SKILL.md']
+```
+
+## Deploy
+
+```bash
+# Kubernetes
+kubectl create secret generic crew-env --from-literal=ANTHROPIC_API_KEY=sk-...
+helm install crew deploy/helm/agent-crew --set existingSecret=crew-env
+kubectl exec deploy/crew-agent-crew -- crew -c /config/crew.yaml users add charlie --role admin   # token shown once
+
+# One server
+docker compose up -d && docker compose exec crew crew -c /config/crew.yaml users add charlie --role admin
+```
+
+People:
+
+```bash
+crew users add sam --role operator --bots "chief,net*"     # can chat to and approve for those bots
+crew users add auditor --role viewer --no-approve
+crew users set sam --disable                               # token stops working at once
 ```
 
 ## Run your own
@@ -113,11 +140,12 @@ def register(crew):
 | Policy before each action + audit after | ✅ allow/ask/deny, arg rules, keyed hash chain | ⚠️ approvals, snapshots | ✅ core feature |
 | Self-written skills + curator | ✅ | ✅ (plus a Skills Hub) | ➖ |
 | Memory | ✅ SQLite FTS | ✅ plus external providers | ✅ per-project context |
-| Each agent gets its own browser/computer | ❌ (code runs in agent-sandbox) | ✅ browser, computer use | ✅ core feature |
+| Each agent gets its own browser/computer | ✅ container/StatefulSet, persistent profile, takeover | ✅ browser, computer use | ✅ core feature |
 | Channels | Web UI, Slack, Telegram, HTTP, CLI | many (Telegram, Discord, Slack, WhatsApp, SMS…) | web, desktop, mobile, Slack |
 | Voice / images / vision | ❌ | ✅ | ➖ |
-| Multi-user, RBAC, Kubernetes | ❌ single team | ➖ | ✅ |
-| Small enough to read in an afternoon | ✅ ~2k lines | ❌ | ❌ |
+| Multi-user, RBAC, Kubernetes | ✅ roles, per-bot access, four-eyes, Helm | ➖ | ✅ |
+| Desktop & mobile apps | ❌ web UI only | ✅ | ✅ |
+| Small enough to read in an afternoon | ✅ ~3.5k lines | ❌ | ❌ |
 
 ## Design notes
 
@@ -129,6 +157,6 @@ def register(crew):
 
 ## Tests
 
-`pytest -q` runs 60 tests: parallel delegation timing, event traces, budgets that survive a restart, undo, hooks and plugins, the curator, SSRF (including redirects to metadata IPs), Brave search parsing, keyed-audit tamper detection, trajectory export, the AG-UI event order, Slack signatures, replay, dedupe and approval buttons, the web API, plus delegation and depth limits, policy ordering, globs and argument rules, deny/reject paths that never execute, audit-chain tamper detection, memory scoping and FTS, skill self-creation and reuse, path traversal, scheduler parsing and delivery, the approval queue and timeout, the MCP client against a fake server (and the real fortigate-mcp if it's installed), HTTP auth, and the offline demo.
+`pytest -q` runs 75 tests, and the browser ones use a **real Chromium** against a real local site. They cover: a bot browsing, searching and submitting a form; password, card and code fields refused; no shell on dev computers; screenshots; takeover pausing the bot; the profile persisting; SSRF and auth on the computer server; the RBAC matrix (roles, private bots, session hijack, four-eyes, who can approve, disabled users, SSO header only from trusted proxies, dev mode switching off); and computer takeover permissions (typed text never logged). `CREW_DOCKER_TESTS=1` adds a real hardened-container computer test (uid 10002, read-only root, cap-drop ALL, metadata IP blocked, volume persisting across crew restarts). CI also builds both images, validates the chart with kubeconform, and installs it on a kind cluster for a smoke test. Also covered: parallel delegation timing, event traces, budgets that survive a restart, undo, hooks and plugins, the curator, SSRF (including redirects to metadata IPs), Brave search parsing, keyed-audit tamper detection, trajectory export, the AG-UI event order, Slack signatures, replay, dedupe and approval buttons, the web API, plus delegation and depth limits, policy ordering, globs and argument rules, deny/reject paths that never execute, audit-chain tamper detection, memory scoping and FTS, skill self-creation and reuse, path traversal, scheduler parsing and delivery, the approval queue and timeout, the MCP client against a fake server (and the real fortigate-mcp if it's installed), HTTP auth, and the offline demo.
 
 MIT licensed.

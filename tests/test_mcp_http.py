@@ -64,7 +64,7 @@ def test_missing_mcp_server_is_logged_not_fatal(make_crew):
 def test_http_channel_auth_message_audit(make_crew):
     crew = make_crew({"chief": {"tools": []}}, [], {"chief": [Reply("hello from chief")]})
     client = TestClient(build_app(crew, token="t0k"))
-    assert client.get("/health").json()["bots"] == ["chief"]
+    assert client.get("/health").json()["status"] == "ok" and client.get("/bots").status_code == 401  # health leaks nothing
     assert client.post("/message", json={"text": "hi"}).status_code == 401
     h = {"Authorization": "Bearer t0k"}
     assert client.post("/message", json={"text": "hi"}, headers=h).json()["reply"] == "hello from chief"

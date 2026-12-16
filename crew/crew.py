@@ -16,7 +16,9 @@ from typing import Any
 import yaml
 
 from . import llm as llms
+from .auth import Access, UserStore
 from .bot import Bot
+from .computer.client import Computers, computer_tools
 from .events import EventBus
 from .mcp import MCPClient
 from .memory import Memory
@@ -40,11 +42,14 @@ class Approvals:
         self.pending: dict[str, dict] = {}
         self.lock = threading.Lock()
         self.notify: list[Callable[[dict], None]] = []
+        self.context: Callable[[str], dict] = lambda bot: {}  # filled by Crew: session + who asked
+        self.on_decision: Callable[[dict], None] = lambda item: None
 
     def request(self, bot: str, tool: str, args: dict, reason: str) -> bool:
         rid = uuid.uuid4().hex[:8]
         ev = threading.Event()
-        item = {"id": rid, "bot": bot, "tool": tool, "args": args, "reason": reason, "event": ev, "approved": False}
+        item = {"id": rid, "bot": bot, "tool": tool, "args": args, "reason": reason, "event": ev, "approved": False,
+                "ts": time.time(), **self.context(bot)}
         with self.lock:
             self.pending[rid] = item
         for n in self.notify:
@@ -57,12 +62,17 @@ class Approvals:
             self.pending.pop(rid, None)
         return item["approved"]
 
-    def resolve(self, rid: str, approved: bool) -> bool:
+    def get(self, rid: str) -> dict | None:
+        with self.lock:
+            return self.pending.get(rid)
+
+    def resolve(self, rid: str, approved: bool, by: str = "unknown") -> bool:
         with self.lock:
             item = self.pending.get(rid)
-        if not item:
-            return False
-        item["approved"] = approved
+            if not item or item["event"].is_set():
+                return False
+            item["approved"], item["decided_by"] = approved, by
+        self.on_decision(item)
         item["event"].set()
         return True
 
@@ -74,8 +84,9 @@ class Approvals:
 class Crew:
     def __init__(self, config: dict[str, Any], base_dir: str | Path = ".", llm_factory: Callable[[dict], llms.LLM] | None = None):
         self.config, self.base = config, Path(base_dir)
-        data = self.base / config.get("data_dir", ".crew")
-        self.workspace = (self.base / config.get("workspace", "workspace")).resolve()
+        # env overrides let a container image put state on its volume without editing crew.yaml
+        data = self.base / (os.getenv("CREW_DATA_DIR") or config.get("data_dir", ".crew"))
+        self.workspace = (self.base / (os.getenv("CREW_WORKSPACE") or config.get("workspace", "workspace"))).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
         data.mkdir(parents=True, exist_ok=True)
         self.data_dir = data
@@ -102,8 +113,13 @@ class Crew:
         self.sandbox_token = os.getenv(config.get("sandbox_token_env", "")) if config.get("sandbox_token_env") else None
         self.max_delegation_depth = int(config.get("max_delegation_depth", 2))
         self.approvals = Approvals(float(config.get("approval_timeout_secs", 600)))
-        self.approvals.notify.append(lambda item: self.events.emit(
-            "approval_requested", session=self.bots[item["bot"]].session if item["bot"] in self.bots else None, **item))
+        self.approvals.notify.append(lambda item: self.events.emit("approval_requested", **item))
+        self.approvals.context = self._approval_context
+        self.approvals.on_decision = lambda it: self.audit.record(event="approval_decision", approval=it["id"], bot=it["bot"], tool=it["tool"],
+                                                                  approved=it["approved"], decided_by=it["decided_by"], requested_by=it.get("requested_by"))
+        self.users = UserStore(data / "users.db")
+        auth_cfg = config.get("auth") or {}
+        self.auth_cfg = auth_cfg
         self.approver: Callable[[str, str, dict, str], bool] = deny_all
         self.channels: dict[str, Callable[[str], None]] = {}
         self.scheduler = Scheduler(self._run_job)
@@ -115,12 +131,15 @@ class Crew:
             except Exception as e:  # noqa: BLE001 - a missing MCP server shouldn't stop the crew
                 self.audit.record(event="mcp_error", server=name, error=str(e))
 
-        self.all_tools = all_tools = {**builtin_tools(self), **mcp_tools(self)}
+        bots_cfg = config.get("bots") or {"chief": {"role": "Chief of Staff"}}
+        self.computer_bots = {n for n, b in bots_cfg.items() if b.get("computer")}
+        self.computers = Computers(self, config.get("computers"))
+        self.all_tools = all_tools = {**builtin_tools(self), **mcp_tools(self), **computer_tools(self)}
         self.tool_patterns: dict[str, list[str]] = {}
         factory = llm_factory or llms.build
         default_model = config.get("model") or {"provider": "router", "model": "auto"}
         shared_skills = [self.base / d for d in config.get("skills_dirs", ["skills"])]
-        bots_cfg = config.get("bots") or {"chief": {"role": "Chief of Staff"}}
+        self.access = Access(bots_cfg, bool(auth_cfg.get("four_eyes", False)))
         self.chief_name = config.get("chief", "chief" if "chief" in bots_cfg else next(iter(bots_cfg)))
         self.bots: dict[str, Bot] = {}
         for name, b in bots_cfg.items():
@@ -130,6 +149,10 @@ class Crew:
                 soul = sp.read_text() if sp.exists() else str(b["soul"])
             own = data / "skills" / name
             patterns = b.get("tools") or DEFAULT_TOOLS.get(name, ["memory_*", "use_skill"])
+            if name in self.computer_bots:
+                patterns = [*patterns, "browser_*", "computer_*"]
+            else:
+                patterns = [p for p in patterns if not p.startswith(("browser_", "computer_"))]
             if name != self.chief_name:  # only the chief delegates: no loops
                 patterns = [p for p in patterns if not p.startswith("delegate")]
             self.tool_patterns[name] = patterns
@@ -162,6 +185,10 @@ class Crew:
             return lambda f: self.on(point, f) or f
         self.hooks[point].append(fn)
         return fn
+
+    def _approval_context(self, bot: str) -> dict:
+        session = self.bots[bot].session if bot in self.bots else None
+        return {"session": session, "requested_by": self.users.owner(session)}
 
     def add_tool(self, tool) -> None:
         """For plugins: register a tool; bots get it if their `tools` patterns match its name. Policy still applies."""
@@ -214,6 +241,7 @@ class Crew:
 
     def close(self) -> None:
         self.scheduler.stop()
+        self.computers.close()
         for c in self.mcp.values():
             c.close()
 

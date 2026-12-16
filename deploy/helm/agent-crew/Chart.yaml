@@ -1,0 +1,9 @@
+apiVersion: v2
+name: agent-crew
+description: A self-hosted team of AI agents - Chief of Staff + specialists, each with its own browser computer, policy gateway, RBAC and audit chain
+type: application
+version: 0.3.0
+appVersion: "0.3.0"
+home: https://github.com/CharlieBest/agent-crew
+sources: [https://github.com/CharlieBest/agent-crew]
+keywords: [ai, agents, llm, mcp, playwright]

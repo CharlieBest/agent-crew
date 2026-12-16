@@ -54,6 +54,14 @@ def main(argv: list[str] | None = None) -> int:
     u = sub.add_parser("undo")
     u.add_argument("snapshot", nargs="?")
     sub.add_parser("usage")
+    us = sub.add_parser("users", help="manage people who can use the crew")
+    us.add_argument("action", choices=["list", "add", "remove", "rotate", "set"])
+    us.add_argument("name", nargs="?")
+    us.add_argument("--role", choices=["viewer", "operator", "admin"])
+    us.add_argument("--bots", help="comma-separated bot names or globs (default: all)")
+    us.add_argument("--no-approve", action="store_true", help="can't approve actions")
+    us.add_argument("--disable", action="store_true")
+    us.add_argument("--enable", action="store_true")
     ex = sub.add_parser("export")
     ex.add_argument("out")
     ex.add_argument("--bot")
@@ -133,10 +141,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("telegram: polling")
             crew.scheduler.start()
             http = ch.get("http") or {}
-            host, port = (http.get("listen") or "127.0.0.1:8095").rsplit(":", 1)
+            host, port = (os.getenv("CREW_LISTEN") or http.get("listen") or "127.0.0.1:8095").rsplit(":", 1)
             token = os.getenv(http["token_env"]) if http.get("token_env") else None
-            if not token and host not in ("127.0.0.1", "localhost", "::1"):
-                sys.exit(f"refusing to listen on {host} without a token - set channels.http.token_env")
+            if not (token or crew.users.count() or crew.auth_cfg.get("trusted_header")) and host not in ("127.0.0.1", "localhost", "::1"):
+                sys.exit(f"refusing to listen on {host} with no users or token - run `crew users add <you> --role admin` or set channels.http.token_env")
             print(f"web UI: http://{host}:{port}  ·  AG-UI: POST /agui  ·  jobs: {[j['name'] for j in crew.scheduler.jobs]}")
             uvicorn.run(build_app(crew, token, slack), host=host, port=int(port), log_level="warning")
         elif a.cmd == "audit":
@@ -169,6 +177,29 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 print(crew.snapshots.restore(a.snapshot))
                 crew.audit.record(event="snapshot_restore", snapshot=a.snapshot, by="cli")
+        elif a.cmd == "users":
+            if a.action == "list":
+                for u in crew.users.list():
+                    flags = ("" if u["can_approve"] else " no-approve") + (" DISABLED" if u["disabled"] else "")
+                    print(f"  {u['name']:<20} {u['role']:<9} bots={','.join(u['bots'])}{flags}")
+                return 0
+            if not a.name:
+                sys.exit("give a user name")
+            bots = [b.strip() for b in a.bots.split(",")] if a.bots else None
+            if a.action == "add":
+                tok = crew.users.add(a.name, a.role or "operator", bots, not a.no_approve)
+                crew.audit.record(event="user_added", user=a.name, role=a.role or "operator", by="cli")
+                print(f"added {a.name}. Token (shown once - store it in your password manager):\n{tok}")
+            elif a.action == "rotate":
+                print(crew.users.rotate(a.name))
+                crew.audit.record(event="user_token_rotated", user=a.name, by="cli")
+            elif a.action == "remove":
+                print("removed" if crew.users.remove(a.name) else "no such user")
+                crew.audit.record(event="user_removed", user=a.name, by="cli")
+            else:
+                crew.users.update(a.name, a.role, bots, False if a.no_approve else None, True if a.disable else (False if a.enable else None))
+                crew.audit.record(event="user_updated", user=a.name, by="cli")
+                print("updated")
         elif a.cmd == "usage":
             for r in crew.budget.report():
                 lim = f" / {r['limit']:,}" if r["limit"] else ""

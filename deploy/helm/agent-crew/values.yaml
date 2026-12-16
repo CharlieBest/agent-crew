@@ -1,0 +1,72 @@
+image:
+  repository: ghcr.io/charliebest/agent-crew
+  tag: ""                      # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+computerImage:
+  repository: ghcr.io/charliebest/agent-crew-computer
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Your crew.yaml. Bots with `computer: true` must also be listed under `computers` below.
+# The chart sets computers.backend=kubernetes, the data dir, the workspace and the listen address for you.
+crewConfig: |
+  model: {provider: anthropic, model: claude-sonnet-4-5}
+  auth: {four_eyes: true}
+  bots:
+    chief:
+      role: Chief of Staff. Plans, delegates to specialists, combines results, asks the human when a decision is theirs.
+      tools: [delegate, delegate_parallel, memory_*, use_skill, send_message]
+    concierge:
+      role: Uses the web like a person - booking portals, supplier sites, vendor dashboards. Never enters passwords; asks a human to take over.
+      computer: true
+      tools: [memory_*, use_skill]
+  policy:
+    default: deny
+    rules:
+      - {bot: "*", tool: "memory_*", decision: allow}
+      - {bot: "*", tool: use_skill, decision: allow}
+      - {bot: chief, tool: "delegate*", decision: allow}
+      - {bot: concierge, tool: "browser_*", decision: allow}
+      - {bot: concierge, tool: "computer_*", decision: allow}
+      - {bot: "*", tool: send_message, decision: ask}
+
+# Secret with your env vars (ANTHROPIC_API_KEY, CREW_HTTP_TOKEN, CREW_AUDIT_KEY, SLACK_*, TELEGRAM_*...). Not created by the chart.
+existingSecret: ""
+
+# One computer (StatefulSet + PVC + Service + NetworkPolicy) per bot that has computer: true
+computers:
+  - name: concierge
+    storage: 5Gi
+    egress: internet            # internet = public IPs on 80/443 only | none
+    resources:
+      requests: {cpu: 250m, memory: 768Mi}
+      limits: {cpu: "2", memory: 2Gi}
+
+persistence:
+  size: 5Gi
+  storageClass: ""             # "" = cluster default
+  accessMode: ReadWriteOnce
+
+service:
+  type: ClusterIP
+  port: 8095
+
+ingress:
+  enabled: false
+  className: ""
+  host: crew.example.com
+  annotations: {}              # e.g. oauth2-proxy auth annotations for SSO (then set auth.trusted_header in crewConfig)
+  tls: []
+
+networkPolicy:
+  enabled: true
+  # who may reach the crew UI/API (default: anything in the cluster, e.g. your ingress controller)
+  crewIngressFrom: []          # e.g. [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: ingress-nginx}}}]
+
+resources:
+  requests: {cpu: 100m, memory: 256Mi}
+  limits: {cpu: "1", memory: 1Gi}
+nodeSelector: {}
+tolerations: []
+affinity: {}

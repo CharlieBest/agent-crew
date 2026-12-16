@@ -42,13 +42,15 @@ class Telegram:
             chat = cb["message"]["chat"]["id"]
             if chat in self.allowed:
                 verdict, rid = cb["data"].split(":", 1)
-                done = self.crew.approvals.resolve(rid, verdict == "ok")
+                done = self.crew.approvals.resolve(rid, verdict == "ok", by=f"telegram:{cb.get('from', {}).get('id', chat)}")
                 self._call("answerCallbackQuery", callback_query_id=cb["id"], text=("approved" if verdict == "ok" else "denied") if done else "expired")
             return
         msg = upd.get("message") or {}
         chat, text = msg.get("chat", {}).get("id"), msg.get("text")
         if chat not in self.allowed or not text:
             return
+        self.crew.users.claim(f"tg-{chat}", f"telegram:{msg.get('from', {}).get('id', chat)}", self.crew.chief_name)
+
         def work():
             try:
                 self.send(chat, self.crew.handle(text, session=f"tg-{chat}"))

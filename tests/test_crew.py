@@ -220,7 +220,8 @@ def test_example_config_loads(tmp_path):
     ex = Path(__file__).resolve().parent.parent / "examples"
     shutil.copytree(ex, tmp_path / "ex")
     crew = Crew.from_file(tmp_path / "ex/crew.yaml", llm_factory=lambda spec: ScriptedLLM([Reply("hi")]))
-    assert set(crew.bots) == {"chief", "netops", "analyst", "comms"}
+    assert set(crew.bots) == {"chief", "netops", "analyst", "concierge", "comms"}
+    assert "browser_navigate" in crew.bots["concierge"].tools and crew.computers.backend == "docker"
     assert "delegate" in crew.bots["chief"].tools and "run_code" in crew.bots["analyst"].tools
     assert "morning-briefing" in crew.bots["chief"].skills.index()
     assert crew.scheduler.jobs[0]["name"] == "morning-briefing"

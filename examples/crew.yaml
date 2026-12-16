@@ -40,10 +40,23 @@ bots:
     role: Data analyst. Crunches CSVs and logs with Python in the sandbox and reports numbers, not guesses.
     model: {provider: deepseek, model: deepseek-chat}
     tools: [run_code, read_file, write_file, list_files, memory_*, use_skill, create_skill]
+  concierge:
+    role: Uses the web like a person - booking portals, supplier sites, vendor dashboards. Never enters passwords; asks a human to take over.
+    computer: true                # its own browser (persistent sign-ins), shell and disk, in its own container
+    tools: [memory_*, use_skill]
   comms:
     role: Writes client-facing emails, incident reports and summaries in plain English.
     soul: souls/comms.md
     tools: [read_file, write_file, memory_*, use_skill, send_message]
+
+computers:
+  backend: docker                 # docker (local), kubernetes (Helm chart), or local (dev only: no isolation, no shell)
+  memory: 2g
+
+auth:
+  four_eyes: true                 # nobody approves an action their own request caused
+  # trusted_header: X-Forwarded-User   # behind oauth2-proxy / Entra ID SSO
+  # trusted_proxies: [10.0.0.0/8]
 
 mcp:
   fortigate:                    # github.com/CharlieBest/fortigate-mcp
@@ -63,6 +76,8 @@ policy:
     - {bot: "*", tool: http_get, decision: allow}
     - {bot: netops, tool: "mcp__fortigate__*", decision: allow}
     - {bot: analyst, tool: run_code, decision: allow}
+    - {bot: concierge, tool: "browser_*", decision: allow}
+    - {bot: concierge, tool: "computer_*", decision: allow}
     - {bot: "*", tool: write_file, when: {path: "reports/*"}, decision: allow}
     - {bot: "*", tool: write_file, decision: ask, reason: writing outside reports/}
     - {bot: "*", tool: create_skill, decision: ask, reason: new skills change future behaviour}

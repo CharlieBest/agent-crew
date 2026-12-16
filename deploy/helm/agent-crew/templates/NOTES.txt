@@ -1,0 +1,15 @@
+agent-crew {{ .Chart.AppVersion }} is starting.
+
+1. Create the first admin (the token is shown once):
+   kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "crew.fullname" . }} -- crew -c /config/crew.yaml users add you --role admin
+
+2. Open the UI:
+{{- if .Values.ingress.enabled }}
+   https://{{ .Values.ingress.host }}
+{{- else }}
+   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "crew.fullname" . }} 8095:{{ .Values.service.port }}
+   then http://localhost:8095
+{{- end }}
+
+Computers: {{ range .Values.computers }}{{ .name }} {{ end }}- each runs as its own StatefulSet with its own disk,
+browser profile and NetworkPolicy (public internet only).

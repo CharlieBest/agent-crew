@@ -1,0 +1,43 @@
+# Local multi-container setup: the crew + one isolated computer for the "concierge" bot.
+#   echo "COMPUTER_TOKEN_CONCIERGE=$(openssl rand -hex 24)" >> .env ; echo "ANTHROPIC_API_KEY=..." >> .env
+#   docker compose up -d && docker compose exec crew crew -c /config/crew.yaml users add you --role admin
+services:
+  crew:
+    image: ghcr.io/charliebest/agent-crew:0.3.0
+    build: .
+    env_file: .env
+    environment:
+      CREW_COMPUTERS_BACKEND: static
+      CREW_COMPUTER_URL_TEMPLATE: "http://computer-{bot}:8200"
+    volumes:
+      - ./examples:/config:ro
+      - crew-data:/data
+    ports: ["127.0.0.1:8095:8095"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    networks: [front, computers]
+
+  computer-concierge:
+    image: ghcr.io/charliebest/agent-crew-computer:0.3.0
+    build: {context: ., dockerfile: Dockerfile.computer}
+    environment:
+      COMPUTER_TOKEN: ${COMPUTER_TOKEN_CONCIERGE:?set COMPUTER_TOKEN_CONCIERGE in .env}
+    volumes: [concierge-home:/home/agent]
+    read_only: true
+    tmpfs: ["/tmp:size=512m"]
+    shm_size: 1g
+    mem_limit: 2g
+    pids_limit: 512
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges]
+    networks: [computers]        # no published ports: only the crew can reach it
+
+networks:
+  front: {}
+  computers: {}
+
+volumes:
+  crew-data: {}
+  concierge-home: {}

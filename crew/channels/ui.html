@@ -57,8 +57,8 @@
   button.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); padding: 4px 10px; font-weight: 500; }
   button.ok { background: var(--ok); } button.no { background: var(--bad); color: #fff; }
   button:disabled { opacity: .5; cursor: wait; }
-  .tabs { display: flex; border-bottom: 1px solid var(--line); }
-  .tabs button { flex: 1; background: none; color: var(--dim); border-radius: 0; padding: 11px 0; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; border-bottom: 2px solid transparent; }
+  .tabs { display: flex; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+  .tabs button { flex: 1 0 auto; padding-left: 9px !important; padding-right: 9px !important; background: none; color: var(--dim); border-radius: 0; padding: 11px 0; font: 600 11px var(--mono); text-transform: uppercase; letter-spacing: .06em; border-bottom: 2px solid transparent; }
   .tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
   .badge { background: var(--warn); color: #000; border-radius: 99px; padding: 0 6px; margin-left: 4px; }
   .pane { padding: 14px; overflow: auto; flex: 1; }
@@ -69,6 +69,15 @@
   .small { font-size: 12px; color: var(--dim); }
   .mono { font-family: var(--mono); }
   .empty { color: var(--dim); font-size: 13px; text-align: center; padding: 30px 0; }
+  main.wide { grid-template-columns: 250px 1fr 720px; }
+  .screen { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #000; }
+  .screen img { display: block; width: 100%; cursor: default; }
+  .screen.ctl { border-color: var(--warn); box-shadow: 0 0 0 2px #6b5520; }
+  .screen.ctl img { cursor: crosshair; }
+  .screen .lbl { position: absolute; top: 8px; left: 8px; font: 11px var(--mono); background: #000c; padding: 3px 8px; border-radius: 6px; }
+  .adm { display: none; } body.admin .adm { display: block; }
+  select { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  .tok { font: 12px var(--mono); word-break: break-all; background: #10261b; border: 1px solid #2a4d3c; padding: 9px; border-radius: 8px; }
   #login { position: fixed; inset: 0; background: #000b; display: none; align-items: center; justify-content: center; }
   #login .card { width: 340px; padding: 20px; }
   @media (max-width: 1100px) { main { grid-template-columns: 1fr; } aside.left { display: none; } aside.right { max-height: 45vh; } }
@@ -80,6 +89,7 @@
   <span id="chain" class="pill">audit …</span>
   <span id="tokens" class="pill">tokens …</span>
   <span class="spacer"></span>
+  <span id="who" class="pill"></span>
   <span id="conn" class="pill">offline</span>
 </header>
 <main>
@@ -92,18 +102,19 @@
     <div class="tabs" id="tabs">
       <button data-t="approvals" class="on">Approvals<span id="nappr"></span></button>
       <button data-t="memory">Memory</button><button data-t="skills">Skills</button>
-      <button data-t="schedule">Jobs</button><button data-t="undo">Undo</button><button data-t="audit">Audit</button>
+      <button data-t="computers">Computers</button><button data-t="schedule">Jobs</button><button data-t="undo">Undo</button>
+      <button data-t="audit" class="adm">Audit</button><button data-t="users" class="adm">Users</button>
     </div>
     <div class="pane" id="pane"></div>
   </aside>
 </main>
-<div id="login"><div class="card"><h2>Crew token</h2><p class="small">This crew needs the bearer token from CREW_HTTP_TOKEN. It's kept in this browser only.</p>
+<div id="login"><div class="card"><h2>Crew token</h2><p class="small">Paste your personal token (from <span class="mono">crew users add</span> or your admin). It's kept in this browser only.</p>
   <form id="lf" class="row"><input id="tok" type="password" style="flex:1" autocomplete="off"><button>Connect</button></form></div></div>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 let token = ""; try { token = localStorage.getItem("crew_token") || ""; } catch {}
-let tab = "approvals", session = null, target = null, lastSeq = 0, approvals = [];
+let tab = "approvals", session = null, target = null, lastSeq = 0, approvals = [], me = null, comp = null, liveTimer = null;
 const H = () => token ? { authorization: "Bearer " + token } : {};
 
 async function api(path, opts = {}) {
@@ -131,9 +142,12 @@ async function loadBots() {
   });
 }
 async function loadHeader() {
-  const [a, u] = await Promise.all([api("/audit?n=1"), api("/usage")]);
-  $("#chain").className = "pill " + (a.chain_ok ? "ok" : "bad");
-  $("#chain").textContent = a.chain_ok ? "audit chain ✓" : "audit chain BROKEN";
+  const u = await api("/usage");
+  if (me?.role === "admin") {
+    const a = await api("/audit?n=1");
+    $("#chain").className = "pill " + (a.chain_ok ? "ok" : "bad");
+    $("#chain").textContent = a.chain_ok ? "audit chain ✓" : "audit chain BROKEN";
+  } else $("#chain").style.display = "none";
   $("#tokens").textContent = `${u.crew_today.toLocaleString()} tokens today${u.crew_limit ? " / " + u.crew_limit.toLocaleString() : ""}`;
 }
 
@@ -158,6 +172,8 @@ function onEvent(ev) {
   if (ev.type === "message_sent") feed(`<div class="act ok">📨 sent to <b>${esc(ev.channel)}</b>: ${esc(ev.text.slice(0, 200))}</div>`);
   if (ev.type === "approval_requested") { feed(`<div class="act rejected" style="${pad(d)}">⚠ <b>${esc(ev.bot)}</b> needs approval for ${esc(ev.tool)} — see Approvals</div>`); refreshApprovals(); }
   if (ev.type === "approval_resolved") refreshApprovals();
+  if (ev.type === "computer_control" && tab === "computers") render();
+  if (ev.type === "tool_started" && ev.tool.startsWith("browser_") && tab === "computers" && comp && comp.bot === ev.bot && !comp.started) setTimeout(render, 1500);
   if (["run_started", "run_finished"].includes(ev.type)) loadBots().catch(() => {});
   if (ev.type === "run_finished" && d === 0) { loadHeader().catch(() => {}); if (tab !== "approvals") render(); }
 }
@@ -198,17 +214,52 @@ $("#chat").onsubmit = async e => {
 $("#text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("#chat").requestSubmit(); } };
 
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
-  tab = b.dataset.t; document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b)); render();
+  tab = b.dataset.t; document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  $("main").classList.toggle("wide", tab === "computers"); if (tab !== "computers") stopLive(); render();
 });
 async function refreshApprovals() {
   approvals = await api("/approvals");
   $("#nappr").innerHTML = approvals.length ? `<span class="badge">${approvals.length}</span>` : "";
   if (tab === "approvals") render();
 }
-window.decide = async (id, ok) => { await api(`/approvals/${id}`, { method: "POST", body: JSON.stringify({ approved: ok }) }); refreshApprovals(); };
+window.decide = async (id, ok) => { try { await api(`/approvals/${id}`, { method: "POST", body: JSON.stringify({ approved: ok }) }); } catch (e) { alert(e.message); } refreshApprovals(); };
 window.forget = async id => { await api(`/memory/${id}`, { method: "DELETE" }); render(); };
 window.restore = async id => { if (!confirm("Restore this file to how it was before the bot's write?")) return; const r = await api(`/snapshots/${id}/restore`, { method: "POST" }); alert(r.message); render(); };
 window.memsearch = () => render($("#mq").value);
+window.pickComp = b => { comp = { bot: b }; render(); };
+function stopLive() { clearInterval(liveTimer); liveTimer = null; }
+function startLive() {
+  stopLive();
+  const tick = async () => {
+    const img = $("#live"); if (!img || tab !== "computers") return stopLive();
+    try {
+      const r = await fetch(`/computers/${comp.bot}/screen`, { headers: H() });
+      if (r.ok) { const u = URL.createObjectURL(await r.blob()); const old = img.src; img.src = u; if (old.startsWith("blob:")) URL.revokeObjectURL(old); }
+    } catch {}
+  };
+  tick(); liveTimer = setInterval(tick, 1000);
+}
+window.ctl = async take => { try { await api(`/computers/${comp.bot}/control`, { method: "POST", body: JSON.stringify({ take }) }); } catch (e) { alert(e.message); } render(); };
+window.screenClick = async e => {
+  if (comp.controlled_by !== me.name) return;
+  const r = e.target.getBoundingClientRect();
+  const x = (e.clientX - r.left) * (1280 / r.width), y = (e.clientY - r.top) * (800 / r.height);
+  await api(`/computers/${comp.bot}/click`, { method: "POST", body: JSON.stringify({ x, y }) });
+};
+window.hType = async () => { const t = $("#htext"); await api(`/computers/${comp.bot}/type`, { method: "POST", body: JSON.stringify({ text: t.value }) }); t.value = ""; };
+window.hKey = k => api(`/computers/${comp.bot}/key`, { method: "POST", body: JSON.stringify({ key: k }) });
+window.hScroll = dy => api(`/computers/${comp.bot}/scroll`, { method: "POST", body: JSON.stringify({ dy }) });
+window.hNav = async () => { try { await api(`/computers/${comp.bot}/navigate`, { method: "POST", body: JSON.stringify({ text: $("#hurl").value }) }); } catch (e) { alert(e.message); } };
+window.addUser = async () => {
+  try {
+    const r = await api("/users", { method: "POST", body: JSON.stringify({ name: $("#un").value.trim(), role: $("#ur").value,
+      bots: $("#ub").value.split(",").map(x => x.trim()).filter(Boolean), can_approve: $("#ua").checked }) });
+    $("#newtok").innerHTML = `<p class="small">Token for <b>${esc(r.name)}</b> — shown once, send it to them securely:</p><div class="tok">${esc(r.token)}</div>`;
+    setTimeout(() => { const keep = $("#newtok").innerHTML; render().then(() => { const n = $("#newtok"); if (n) n.innerHTML = keep; }); }, 50);
+  } catch (e) { alert(e.message); }
+};
+window.toggleUser = async (n, disabled) => { await api(`/users/${n}`, { method: "PATCH", body: JSON.stringify({ disabled }) }); render(); };
+window.rmUser = async n => { if (confirm(`Remove ${n}? Their token stops working immediately.`)) { await api(`/users/${n}`, { method: "DELETE" }); render(); } };
 const when = t => t ? new Date(t * 1000).toLocaleString() : "never";
 
 async function render(q = "") {
@@ -217,8 +268,11 @@ async function render(q = "") {
     if (tab === "approvals") {
       p.innerHTML = approvals.length ? approvals.map(a => `<div class="card ask">
         <div class="row"><b class="mono">${esc(a.bot)}</b> wants <span class="tag">${esc(a.tool)}</span></div>
-        <pre>${esc(JSON.stringify(a.args, null, 1))}</pre><div class="small">${esc(a.reason)}</div>
-        <div class="row" style="margin-top:9px"><button class="ok" onclick="decide('${a.id}',true)">Approve</button><button class="no" onclick="decide('${a.id}',false)">Deny</button></div></div>`).join("")
+        <pre>${esc(JSON.stringify(a.args, null, 1))}</pre><div class="small">${esc(a.reason)}${a.requested_by ? ` · asked by <b>${esc(a.requested_by)}</b>` : ""}</div>
+        <div class="row" style="margin-top:9px">
+          <button class="ok" ${a.can_decide ? "" : "disabled title='four-eyes: someone else must approve'"} onclick="decide('${a.id}',true)">Approve</button>
+          <button class="no" onclick="decide('${a.id}',false)">Deny</button>
+          ${a.can_decide ? "" : `<span class="small">${a.requested_by === me?.name ? "someone else must approve (four-eyes)" : ""}</span>`}</div></div>`).join("")
         : `<div class="empty">Nothing waiting. Actions with policy “ask” appear here.</div>`;
     } else if (tab === "memory") {
       const m = await api("/memory" + (q ? "?q=" + encodeURIComponent(q) : ""));
@@ -236,6 +290,34 @@ async function render(q = "") {
       const s = await api("/snapshots");
       p.innerHTML = s.length ? s.map(x => `<div class="card"><div class="row"><b class="mono">${esc(x.path)}</b><span style="flex:1"></span><button class="ghost" onclick="restore('${x.id}')">undo</button></div>
         <div class="small mono">${esc(x.bot)} ${x.existed ? "changed" : "created"} it · ${when(x.ts)}</div></div>`).join("") : `<div class="empty">No file changes yet. Every bot write is snapshotted here.</div>`;
+    } else if (tab === "computers") {
+      const cs = await api("/computers");
+      if (!cs.length) { p.innerHTML = `<div class="empty">No bot has a computer. Set <span class="mono">computer: true</span> on a bot.</div>`; return; }
+      comp = comp && cs.find(c => c.bot === comp.bot) ? cs.find(c => c.bot === comp.bot) : cs[0];
+      const mine = comp.controlled_by === me.name;
+      p.innerHTML = `<div class="row" style="margin-bottom:10px">
+          <select onchange="pickComp(this.value)">${cs.map(c => `<option ${c.bot === comp.bot ? "selected" : ""}>${esc(c.bot)}</option>`).join("")}</select>
+          <span class="small mono">${esc(comp.backend)} · ${comp.started ? "running" : "starts on first use"}</span><span style="flex:1"></span>
+          ${mine ? `<button class="no" onclick="ctl(false)">Hand back</button>` : `<button onclick="ctl(true)" ${comp.controlled_by ? "disabled" : ""}>Take control</button>`}
+        </div>
+        <div class="screen ${mine ? "ctl" : ""}" id="scr"><span class="lbl">${comp.controlled_by ? "🖐 " + esc(comp.controlled_by) + " is driving — bot paused" : "🤖 " + esc(comp.bot) + "'s browser (live)"}</span>
+          <img id="live" alt="" onclick="screenClick(event)"></div>
+        ${mine ? `<form class="row" style="margin-top:9px" onsubmit="event.preventDefault();hType()"><input id="htext" style="flex:1" placeholder="type into the focused field (e.g. a password) - never logged" autocomplete="off" type="password">
+            <button>Type</button><button type="button" class="ghost" onclick="hKey('Enter')">Enter</button><button type="button" class="ghost" onclick="hKey('Tab')">Tab</button></form>
+          <form class="row" style="margin-top:7px" onsubmit="event.preventDefault();hNav()"><input id="hurl" style="flex:1" placeholder="https://…"><button>Go</button>
+            <button type="button" class="ghost" onclick="hScroll(-500)">▲</button><button type="button" class="ghost" onclick="hScroll(500)">▼</button></form>
+          <p class="small">Click the screen to click in the bot's browser. Sign in, fill passwords or codes, then hand back.</p>`
+        : `<p class="small">Take control to sign the bot in somewhere or finish a step it isn't allowed to do. While you drive, the bot's browser tools are paused.</p>`}`;
+      startLive();
+    } else if (tab === "users") {
+      const us = await api("/users");
+      p.innerHTML = `<form class="card" onsubmit="event.preventDefault();addUser()"><b>Add a person</b>
+          <div class="row" style="margin-top:8px"><input id="un" placeholder="name" style="flex:1"><select id="ur"><option>operator</option><option>viewer</option><option>admin</option></select></div>
+          <div class="row" style="margin-top:8px"><input id="ub" placeholder="bots (comma-separated, * = all)" value="*" style="flex:1"><label class="small"><input type="checkbox" id="ua" checked> can approve</label></div>
+          <div class="row" style="margin-top:8px"><button>Create</button></div><div id="newtok"></div></form>` +
+        us.map(u => `<div class="card"><div class="row"><b class="mono">${esc(u.name)}</b><span class="tag">${esc(u.role)}</span>${u.disabled ? '<span class="tag" style="color:var(--bad)">disabled</span>' : ""}<span style="flex:1"></span>
+          <button class="ghost" onclick="toggleUser('${esc(u.name)}',${!u.disabled})">${u.disabled ? "enable" : "disable"}</button><button class="ghost" onclick="rmUser('${esc(u.name)}')">remove</button></div>
+          <div class="small mono" style="margin-top:5px">bots: ${esc(u.bots.join(", "))} · ${u.can_approve ? "can approve" : "can't approve"}</div></div>`).join("");
     } else if (tab === "audit") {
       const a = await api("/audit?n=80");
       p.innerHTML = `<div class="card ${a.chain_ok ? "" : "ask"}"><b>${a.chain_ok ? "✓ chain intact" : "✗ chain broken"}</b><div class="small">${esc(a.detail)}</div></div>` +
@@ -246,7 +328,13 @@ async function render(q = "") {
 }
 
 async function boot() {
-  try { await Promise.all([loadBots(), loadHeader(), refreshApprovals()]); render(); stream(); } catch (e) {}
+  try {
+    me = await api("/me");
+    $("#who").textContent = `${me.name} · ${me.role}`;
+    document.body.classList.toggle("admin", me.role === "admin");
+    if (me.role === "viewer") { $("#text").disabled = true; $("#text").placeholder = "Viewers can watch but not message the crew."; }
+    await Promise.all([loadBots(), loadHeader(), refreshApprovals()]); render(); stream();
+  } catch (e) {}
 }
 boot();
 </script>

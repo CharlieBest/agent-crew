@@ -1,0 +1,17 @@
+# syntax=docker/dockerfile:1
+# crew-computer: one bot's own computer - Chromium with a persistent profile, a shell and a home folder.
+FROM mcr.microsoft.com/playwright/python:v1.63.0-noble
+RUN useradd --uid 10002 --create-home --home-dir /home/agent agent
+WORKDIR /opt/crew
+COPY pyproject.toml README.md LICENSE ./
+COPY crew ./crew
+# optional build secret `ca` = a corporate/proxy CA for pip (never baked into the image)
+RUN --mount=type=secret,id=ca,required=false \
+    if [ -f /run/secrets/ca ]; then export PIP_CERT=/run/secrets/ca; fi; \
+    pip install --no-cache-dir --break-system-packages ".[computer]" playwright==1.63.0 && rm -rf /root/.cache
+USER 10002
+WORKDIR /home/agent
+ENV COMPUTER_HOME=/home/agent COMPUTER_ALLOW_SHELL=1 PYTHONUNBUFFERED=1
+EXPOSE 8200
+HEALTHCHECK --interval=30s --timeout=5s CMD python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8200/health')"
+CMD ["crew-computer", "--host", "0.0.0.0", "--port", "8200"]

@@ -1,0 +1,19 @@
+{{- $name := printf "%s-computer-tokens" (include "crew.fullname" .) }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "crew.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+{{- range .Values.computers }}
+  {{- $key := .name }}
+  {{- if and $existing (hasKey $existing.data $key) }}
+  {{ $key }}: {{ index $existing.data $key }}
+  {{- else }}
+  {{ $key }}: {{ randAlphaNum 48 | b64enc }}
+  {{- end }}
+{{- end }}

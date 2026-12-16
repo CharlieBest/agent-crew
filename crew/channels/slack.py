@@ -65,6 +65,9 @@ class Slack:
         if not text:
             return {"ok": True, "ignored": True}
         thread = ev.get("thread_ts") or ev["ts"]
+        who = f"slack:{ev.get('user')}"
+        if not self.crew.users.claim(f"slack-{ev['channel']}-{thread}", who, self.crew.chief_name):
+            pass  # thread started by someone else: still answer (Slack threads are shared), ownership stays with the starter
         (threading.Thread(target=self._answer, args=(ev["channel"], thread, text), daemon=True).start()
          if self.background else self._answer(ev["channel"], thread, text))
         return {"ok": True}
@@ -97,7 +100,10 @@ class Slack:
             return {"text": "You're not allowed to approve crew actions."}
         for a in payload.get("actions") or []:
             if a.get("action_id") in ("approve", "deny"):
-                ok = self.crew.approvals.resolve(a.get("value", ""), a["action_id"] == "approve")
+                approve, item = a["action_id"] == "approve", self.crew.approvals.get(a.get("value", ""))
+                if item and approve and self.crew.access.four_eyes and item.get("requested_by") == f"slack:{user}":
+                    return {"text": "Four-eyes rule: someone other than the person who asked has to approve this."}
+                ok = self.crew.approvals.resolve(a.get("value", ""), approve, by=f"slack:{user}")
                 verdict = ("✅ approved" if a["action_id"] == "approve" else "❌ denied") if ok else "⌛ expired"
                 self.crew.audit.record(event="slack_approval", user=user, approval=a.get("value"), verdict=verdict)
                 msg = {"replace_original": True, "text": f"{verdict} by <@{user}>"}
